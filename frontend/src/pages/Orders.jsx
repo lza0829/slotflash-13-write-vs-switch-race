@@ -8,6 +8,7 @@ export default function Orders() {
   const [boardId, setBoardId] = useState(1);
   const [slot, setSlot] = useState("B");
   const [fwId, setFwId] = useState(1);
+  const [msg, setMsg] = useState(null);
 
   const load = () => {
     api.orders().then(setRows);
@@ -24,11 +25,25 @@ export default function Orders() {
     load();
   }, []);
 
+  const run = (fn) => {
+    setMsg(null);
+    Promise.resolve(fn())
+      .then(load)
+      .catch((e) =>
+        setMsg({
+          ok: false,
+          text: `终局拒收（HTTP ${e.status}）：${e.detail?.reason || e.detail?.原因码 || e.message}`,
+        })
+      );
+  };
+
   return (
     <div className="stack">
       <section className="panel">
         <h1>写闪单</h1>
-        <p className="muted">指定板卡、目标槽与固件包，开一张写闪事务。</p>
+        <p className="muted">
+          裁决口径：<b>写闪吃切</b>。现运行槽禁写；同槽在途写闪为终局拒收（非忙线）。
+        </p>
         <div className="row">
           <select value={boardId} onChange={(e) => setBoardId(Number(e.target.value))}>
             {boards.map((b) => (
@@ -48,15 +63,11 @@ export default function Orders() {
               </option>
             ))}
           </select>
-          <button
-            className="btn"
-            onClick={() =>
-              api.createOrder({ board_id: boardId, target_slot: slot, firmware_id: fwId }).then(load)
-            }
-          >
+          <button className="btn" onClick={() => run(() => api.createOrder({ board_id: boardId, target_slot: slot, firmware_id: fwId }))}>
             开写闪
           </button>
         </div>
+        {msg && <p className={msg.ok ? "muted" : "danger"}>{msg.text}</p>}
       </section>
       <section className="panel">
         <h2>单据</h2>
@@ -68,6 +79,7 @@ export default function Orders() {
               <th>目标槽</th>
               <th>固件</th>
               <th>状态</th>
+              <th>裁决区间</th>
               <th></th>
             </tr>
           </thead>
@@ -79,11 +91,19 @@ export default function Orders() {
                 <td>{r.target_slot}</td>
                 <td>{r.firmware_version}</td>
                 <td>{r.status}</td>
+                <td className="mono">
+                  {r.begin_seq ?? "—"} → {r.end_seq ?? "在途"}
+                </td>
                 <td>
                   {r.status === "写闪中" && (
-                    <button className="btn" onClick={() => api.closeOrder(r.id).then(load)}>
-                      收口
-                    </button>
+                    <div className="row">
+                      <button className="btn" onClick={() => run(() => api.closeOrder(r.id, "成功"))}>
+                        落成完好
+                      </button>
+                      <button className="btn danger" onClick={() => run(() => api.closeOrder(r.id, "失败"))}>
+                        失败回滚
+                      </button>
+                    </div>
                   )}
                 </td>
               </tr>

@@ -140,6 +140,7 @@ body {
 .muted { color: var(--muted); }
 .cyan { color: var(--cyan); }
 .coral { color: var(--coral); }
+.danger { color: var(--coral); }
 
 .table {
   width: 100%;

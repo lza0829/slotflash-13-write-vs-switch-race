@@ -1,8 +1,8 @@
 from __future__ import annotations
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter
 from pydantic import BaseModel, Field
 from app.db import db
-from app.services.common import now_iso
+from app.services import arbitration as arb
 
 router = APIRouter(tags=["启动链"])
 
@@ -25,7 +25,7 @@ def list_boot():
             SELECT c.board_id, b.name AS board_name, b.active_slot, c.pending_slot,
                    c.color, c.fail_streak, c.updated_at
             FROM boot_chain c
-            JOIN boards b ON b.id = c.board_id
+            JOIN boards b ON b.id = b.board_id
             ORDER BY c.board_id
             """
         ).fetchall()
@@ -34,37 +34,28 @@ def list_boot():
 
 @router.post("/启动链/切槽")
 def switch_slot(body: BootBody):
+    with arb.arb_tx() as conn:
+        # 切槽落笔即同笔裁决：碰撞/未写满均为终局拒收（ArbError 回结构化回执，禁止只弹忙线）。
+        receipt = arb.cut_slot(conn, body.board_id, body.target_slot)
+        return {
+            "board_id": body.board_id,
+            "active_slot": receipt["槽位快照"]["板现运行格"],
+            "color": "绿",
+            "切槽回执": receipt,
+        }
+
+
+@router.get("/启动链/切槽单")
+def list_cut_orders():
     with db() as conn:
-        board = conn.execute("SELECT * FROM boards WHERE id=?", (body.board_id,)).fetchone()
-        slot = conn.execute(
-            "SELECT * FROM slots WHERE board_id=? AND slot_key=?",
-            (body.board_id, body.target_slot),
-        ).fetchone()
-        if not board or not slot:
-            raise HTTPException(400, "板卡或槽位不存在")
-        ts = now_iso()
-        # 底座占位：直接把目标槽标现运行，旧槽改空闲
-        conn.execute(
-            "UPDATE slots SET role=? WHERE board_id=? AND slot_key!=?",
-            ("空闲", body.board_id, body.target_slot),
-        )
-        conn.execute(
-            "UPDATE slots SET role=? WHERE board_id=? AND slot_key=?",
-            ("现运行", body.board_id, body.target_slot),
-        )
-        conn.execute(
-            "UPDATE boards SET active_slot=? WHERE id=?",
-            (body.target_slot, body.board_id),
-        )
-        conn.execute(
-            "UPDATE boot_chain SET pending_slot=NULL, color=?, fail_streak=0, updated_at=? WHERE board_id=?",
-            ("绿", ts, body.board_id),
-        )
-        conn.execute(
-            "INSERT INTO events(kind, ref, detail, at) VALUES (?,?,?,?)",
-            ("切槽", f"board-{body.board_id}", f"切到 {body.target_slot}", ts),
-        )
-        return {"board_id": body.board_id, "active_slot": body.target_slot, "color": "绿"}
+        rows = conn.execute(
+            """
+            SELECT cu.*, b.name AS board_name
+            FROM cut_orders cu JOIN boards b ON b.id = cu.board_id
+            ORDER BY cu.id DESC
+            """
+        ).fetchall()
+        return [dict(r) for r in rows]
 
 
 @router.post("/启动链/{board_id}/探针色")
@@ -72,7 +63,9 @@ def set_boot_color(board_id: int, body: BootColorBody):
     with db() as conn:
         row = conn.execute("SELECT * FROM boot_chain WHERE board_id=?", (board_id,)).fetchone()
         if not row:
+            from fastapi import HTTPException
             raise HTTPException(404, "启动链不存在")
+        from app.services.common import now_iso
         ts = now_iso()
         conn.execute(
             "UPDATE boot_chain SET color=?, fail_streak=?, updated_at=? WHERE board_id=?",
